@@ -1,6 +1,6 @@
 FROM ghcr.io/astral-sh/uv:0.11 AS uv
 
-FROM python:3.12-slim-bookworm AS build
+FROM python:3.15-slim-bookworm AS build
 
 COPY --from=uv /uv /bin/
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
@@ -13,7 +13,7 @@ COPY src ./src
 RUN uv sync --locked --no-cache --extra nac --no-editable
 
 
-FROM python:3.12-slim-bookworm
+FROM python:3.15-slim-bookworm
 
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 SCRUMPY_DATA_DIR=/data SCRUMPY_NAC_DIR=/data/nac
 
