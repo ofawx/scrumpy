@@ -9,7 +9,50 @@ permissions:
   contents: read
 
 jobs:
+  # Runs only what the changes can affect
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      test: ${{ steps.filter.outputs.test }}
+      export: ${{ steps.filter.outputs.export }}
+      docker: ${{ steps.filter.outputs.docker }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            # A pull request is checked out as a merge commit, whose first parent is the base
+            base=HEAD^1
+          else
+            # Not the previous push, so changes that failed CI are checked and published again
+            base=$(gh run list --workflow ci.yml --branch main --event push --status success \
+              --limit 1 --json headSha --jq '.[0].headSha')
+          fi
+          all=
+          if git cat-file -e "$base^{commit}"; then
+            files=$(git diff --name-only --no-renames "$base" HEAD)
+          else
+            all=true
+          fi
+          check() {
+            if [[ $all ]] || grep -qE "^($2|\.github/workflows/)" <<< "$files"; then
+              echo "$1=true" | tee -a "$GITHUB_OUTPUT"
+            fi
+          }
+          check test 'src/|tests/|pyproject\.toml$'
+          check export 'src/scrumpy/nac_export\.py$'
+          check docker 'src/|pyproject\.toml$|uv\.lock$|Dockerfile$|\.dockerignore$|docker-compose\.yml$|config\.example\.json$'
+
   test:
+    needs: changes
+    if: needs.changes.outputs.test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -30,6 +73,8 @@ jobs:
 
   # Doesn't contact Apple with the runner's identity
   export:
+    needs: changes
+    if: needs.changes.outputs.export
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -50,6 +95,8 @@ jobs:
         run: rm -f hardware.plist
 
   docker:
+    needs: changes
+    if: needs.changes.outputs.docker
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -69,8 +116,20 @@ jobs:
       - if: always()
         run: docker compose logs
 
+  # The one check to require. Skipped jobs pass, and matrix names can change freely
+  ci:
+    needs: [changes, test, export, docker]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 1
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+
   publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # test may be skipped, such as for a Dockerfile change
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      !cancelled() && !failure() && needs.docker.result == 'success'
     needs: [test, docker]
     runs-on: ubuntu-latest
     permissions:
