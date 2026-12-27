@@ -1,0 +1,17 @@
+services:
+  scrumpy:
+    build: .
+    image: scrumpy
+    restart: unless-stopped
+    stop_grace_period: 30s
+    ports:
+      - "49558:49558"
+    volumes:
+      - ./config.json:/config.json:ro
+      - scrumpy-data:/data
+    environment:
+      SCRUMPY_CONFIG: /config.json
+      SCRUMPY_PASSWORD: ${SCRUMPY_PASSWORD:-}
+
+volumes:
+  scrumpy-data:

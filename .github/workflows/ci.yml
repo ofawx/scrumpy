@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        include:
+          - os: ubuntu-24.04-arm
+            python: "3.12"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -e '.[nac,dev]'
+      - run: ruff check src tests && ruff format --check src tests
+      - run: pytest -q
+
+  # Doesn't contact Apple with the runner's identity
+  export:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reject Apple Silicon
+        if: matrix.os == 'macos-15'
+        run: |
+          ! /usr/bin/python3 src/scrumpy/nac_export.py hardware.plist 2> reason
+          grep "Intel Macs" reason
+          test ! -e hardware.plist
+      - name: Export an Intel identity
+        if: matrix.os == 'macos-15-intel'
+        run: /usr/bin/python3 src/scrumpy/nac_export.py hardware.plist
+      - if: always()
+        run: rm -f hardware.plist
+
+  docker:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t scrumpy .
+      - name: Healthcheck
+        run: |
+          docker run -d --name scrumpy --health-interval 2s -p 49558:49558 scrumpy
+          for _ in $(seq 30); do
+            test "$(docker inspect -f '{{.State.Health.Status}}' scrumpy)" = healthy && break
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:49558/capabilities
+          docker stop scrumpy
+          test "$(docker inspect -f '{{.State.ExitCode}}' scrumpy)" = 0
+      - if: always()
+        run: docker logs scrumpy

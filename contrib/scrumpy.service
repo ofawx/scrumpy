@@ -1,0 +1,27 @@
+[Unit]
+Description=scrumpy Apple content cache
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=scrumpy
+StateDirectory=scrumpy
+Environment=SCRUMPY_DATA_DIR=/var/lib/scrumpy
+Environment=SCRUMPY_NAC_DIR=/var/lib/scrumpy/nac
+ExecStart=/usr/local/bin/scrumpy -c /etc/scrumpy/config.json
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

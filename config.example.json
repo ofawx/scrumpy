@@ -1,0 +1,7 @@
+{
+  "listen_port": 49558,
+  "cache_limit_bytes": 150000000000,
+  "admin_password": "",
+  "register": false,
+  "addresses": []
+}

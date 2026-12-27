@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>scrumpy</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #f6f6f5; --card: #ffffff; --text: #191919; --muted: #666666; --line: #e6e6e4;
+  --sent: #257de0; --fetched: #f47230; --track: #cce3fd;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #111111; --card: #191919; --text: #efefef; --muted: #9c9c9c; --line: #2e2e2e;
+    --sent: #338ced; --fetched: #e76624; --track: #0e3d7e;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0 auto; padding: 20px 16px 48px; max-width: 960px; background: var(--page);
+  color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 15px; margin: 0 0 12px; }
+small, .muted { color: var(--muted); font-size: 13px; }
+.spacer { flex: 1; }
+button { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line);
+  border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+button[aria-pressed=true] { border-color: var(--sent); box-shadow: inset 0 0 0 1px var(--sent); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  padding: 16px; margin-bottom: 12px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px;
+  margin-bottom: 12px; }
+.tiles .card { margin: 0; }
+.card .tiles { margin: 0; }
+.tiles b { display: block; font-size: 26px; font-weight: 600; margin: 2px 0; }
+.meter { height: 8px; border-radius: 4px; background: var(--track); margin: 8px 0 6px; }
+.meter div { height: 100%; border-radius: 4px; background: var(--sent); }
+.legend { display: flex; gap: 16px; margin-bottom: 8px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px;
+  margin-right: 6px; }
+#chart { position: relative; }
+svg { display: block; width: 100%; height: 220px; }
+svg text { fill: var(--muted); font-size: 12px; }
+.bucket { outline: none; }
+.bucket:hover .hit, .bucket:focus .hit { fill: var(--text); fill-opacity: .06; }
+#tip { position: absolute; top: 0; pointer-events: none; background: var(--card);
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 13px;
+  box-shadow: 0 4px 16px #0002; white-space: nowrap; }
+#tip i { display: inline-block; width: 12px; height: 2px; margin-right: 6px;
+  vertical-align: middle; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; color: var(--muted); font-size: 13px; font-weight: 500; }
+th, td { padding: 7px 12px 7px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+td:not(:first-child), th:not(:first-child) { text-align: right; white-space: nowrap;
+  font-variant-numeric: tabular-nums; }
+td:first-child { overflow-wrap: anywhere; }
+details { margin-top: 12px; }
+summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+[hidden] { display: none; }
+</style>
+
+<header>
+  <h1>scrumpy</h1> <small id="version"></small>
+  <span class="spacer"></span>
+  <span id="ranges">
+    <button data-days="1">Day</button>
+    <button data-days="7">Week</button>
+    <button data-days="30">Month</button>
+  </span>
+</header>
+
+<p id="error" class="card" role="alert" hidden></p>
+<p id="registration" class="muted"></p>
+
+<div class="tiles">
+  <div class="card"><small>Bandwidth saved</small><b id="saved">–</b>
+    <small id="saved-note"></small></div>
+  <div class="card"><small>Hit rate</small><b id="rate">–</b>
+    <small id="rate-note"></small></div>
+  <div class="card"><small>Disk</small><b id="used">–</b>
+    <div class="meter"><div id="meter"></div></div><small id="limit"></small></div>
+</div>
+
+<section class="card">
+  <h2>Traffic</h2>
+  <div class="legend muted">
+    <span><i style="background: var(--sent)"></i>Sent to devices</span>
+    <span><i style="background: var(--fetched)"></i>Downloaded from Apple</span>
+  </div>
+  <div id="chart"></div>
+  <details><summary>Show table</summary>
+    <div class="scroll"><table><thead><tr><th>When</th><th>Sent</th><th>Downloaded</th></tr></thead>
+      <tbody id="traffic"></tbody></table></div>
+  </details>
+</section>
+
+<section class="card">
+  <h2>Devices</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Address</th><th>Sent</th><th>Requests</th><th>Cached</th></tr></thead>
+    <tbody id="clients"></tbody></table></div>
+</section>
+
+<section class="card">
+  <h2>Personal <small>iCloud</small></h2>
+  <div class="tiles">
+    <div><small>Bandwidth saved</small><b id="personal-saved">–</b></div>
+    <div><small>Pieces</small><b id="personal-count">–</b>
+      <small id="personal-size"></small></div>
+    <div><small>Reused</small><b id="personal-reused">–</b>
+      <small id="personal-hits"></small></div>
+    <div><small>Last used</small><b id="personal-last">–</b></div>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Public <small id="count"></small></h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Name</th><th>Saved</th><th>Size</th><th>Hits</th><th>Last used</th></tr></thead>
+    <tbody id="files"></tbody></table></div>
+</section>
+
+<button id="flush">Clear cache</button>
+
+<script>
+const $ = id => document.getElementById(id);
+const range = $("ranges");
+let days = 7, latest = 0;
+
+function size(n) {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 999.5 && i < units.length - 1) { n /= 1000; i++; }
+  return `${i && n < 9.95 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
+}
+const percent = (part, all) => all ? `${Math.round(100 * part / all)}%` : "–";
+const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
+const sum = (rows, key) => rows.reduce((total, row) => total + row[key], 0);
+
+function el(name, attributes = {}, ...children) {
+  const svg = ["svg", "g", "rect", "path", "line", "text"].includes(name);
+  const node = svg ? document.createElementNS("http://www.w3.org/2000/svg", name)
+                   : document.createElement(name);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  node.append(...children);
+  return node;
+}
+
+function fill(id, rows, empty) {
+  const body = $(id), columns = body.closest("table").rows[0].cells.length;
+  if (!rows.length) rows = [[el("span", {class: "muted"}, empty)]];
+  body.replaceChildren(...rows.map(cells => el("tr", {}, ...cells.map(cell =>
+    el("td", cells.length < columns ? {colspan: columns} : {}, cell)))));
+}
+
+function ago(seconds) {
+  const minutes = Math.round((Date.now() / 1000 - seconds) / 60);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  if (minutes < 48 * 60) return `${Math.round(minutes / 60)} h ago`;
+  return `${Math.round(minutes / 1440)} days ago`;
+}
+
+// The server counts by the hour. Add those up into this browser's days.
+function buckets(hourly) {
+  const start = new Date();
+  start.setMinutes(0, 0, 0);
+  if (days > 1) start.setHours(0);
+  const result = [];
+  for (let i = days > 1 ? days - 1 : 23; i >= 0; i--) {
+    const from = new Date(start);
+    days > 1 ? from.setDate(from.getDate() - i) : from.setTime(from - i * 3600e3);
+    const label = days > 1
+      ? from.toLocaleDateString(undefined, {day: "numeric", month: "short"})
+      : from.toLocaleTimeString(undefined, {hour: "numeric", minute: "2-digit"});
+    result.push({from: from / 1000, label, sent: 0, fetched: 0});
+  }
+  for (const row of hourly) {
+    const bucket = result.filter(b => b.from <= row.hour).pop() ?? result[0];
+    bucket.sent += row.bytes_served;
+    bucket.fetched += row.bytes_fetched;
+  }
+  return result;
+}
+
+function draw(data) {
+  const box = $("chart"), width = box.clientWidth, height = 220;
+  const left = 54, bottom = 24, top = 8, floor = height - bottom;
+  const most = Math.max(1000, ...data.flatMap(b => [b.sent, b.fetched]));
+  const power = 10 ** Math.floor(Math.log10(most));
+  const ceiling = [1, 2, 3, 4, 6, 8, 10].map(n => n * power).find(n => n >= most);
+  const y = n => floor - (floor - top) * n / ceiling;
+  const slot = (width - left) / data.length, bar = Math.min(24, Math.max(1.5, slot * .36));
+  const svg = el("svg", {viewBox: `0 0 ${width} ${height}`, role: "group",
+                         "aria-label": "Traffic over time"});
+
+  for (const n of [0, ceiling / 2, ceiling]) {
+    svg.append(el("line", {x1: left, x2: width, y1: y(n), y2: y(n), stroke: "var(--line)"}),
+               el("text", {x: left - 8, y: y(n) + 4, "text-anchor": "end"}, size(n)));
+  }
+  const tip = el("div", {id: "tip", hidden: ""});
+  const every = Math.ceil(data.length / Math.floor((width - left) / 64));
+  data.forEach((b, i) => {
+    const x = left + slot * i, middle = x + slot / 2;
+    const said = `${b.label}: ${size(b.sent)} sent, ${size(b.fetched)} downloaded`;
+    const group = el("g", {class: "bucket", tabindex: 0, role: "img", "aria-label": said},
+      el("rect", {class: "hit", x, y: top, width: slot, height: floor - top,
+                  "fill-opacity": 0}));
+    for (const [n, at, color] of [[b.sent, middle - bar - 1, "sent"],
+                                  [b.fetched, middle + 1, "fetched"]]) {
+      const tall = floor - y(n), r = Math.min(4, bar / 2, tall);
+      if (n) group.append(el("path", {fill: `var(--${color})`, d:
+        `M${at} ${floor}v${r - tall}q0 ${-r} ${r} ${-r}h${bar - 2 * r}q${r} 0 ${r} ${r}v${tall - r}z`}));
+    }
+    const show = () => {
+      const row = (color, n, name) => el("div", {},
+        el("i", {style: `background: var(--${color})`}), el("b", {}, size(n)), ` ${name}`);
+      tip.replaceChildren(el("div", {class: "muted"}, b.label),
+                          row("sent", b.sent, "sent"), row("fetched", b.fetched, "downloaded"));
+      tip.hidden = false;
+      tip.style.left = `${Math.max(0, Math.min(width - tip.offsetWidth, middle + 12))}px`;
+    };
+    group.addEventListener("pointerenter", show);
+    group.addEventListener("focus", show);
+    group.addEventListener("pointerleave", () => tip.hidden = true);
+    group.addEventListener("blur", () => tip.hidden = true);
+    svg.append(group);
+    if ((data.length - 1 - i) % every === 0) {
+      const last = i === data.length - 1;
+      svg.append(el("text", {x: last ? width : middle, y: height - 6,
+                             "text-anchor": last ? "end" : "middle"}, b.label));
+    }
+  });
+  box.replaceChildren(svg, tip);
+}
+
+function registration(r) {
+  if (!r) return "Registration disabled";
+  if (r.RegistrationError) return `Couldn't register with Apple: ${r.RegistrationError}`;
+  if (!r.Registered) return "Registering…";
+  return `Registered with Apple for devices at ${r.PublicAddress}.`;
+}
+
+function show(data) {
+  const sent = sum(data.hourly, "bytes_served"), fetched = sum(data.hourly, "bytes_fetched");
+  const requests = sum(data.hourly, "requests"), hits = sum(data.hourly, "hits");
+  $("version").textContent = data.version;
+  $("registration").textContent = registration(data.registration);
+  $("saved").textContent = size(Math.max(0, sent - fetched));
+  $("saved-note").textContent = `${size(sent)} sent, ${size(fetched)} downloaded`;
+  $("rate").textContent = percent(hits, requests);
+  $("rate-note").textContent = `${hits.toLocaleString()} of ${plural(requests, "request")}`;
+  $("used").textContent = size(data.used);
+  $("limit").textContent = `of ${size(data.limit)}`;
+  $("meter").style.width = `${data.limit ? Math.min(100, 100 * data.used / data.limit) : 0}%`;
+
+  const traffic = buckets(data.hourly);
+  draw(traffic);
+  fill("traffic", traffic.map(b => [b.label, size(b.sent), size(b.fetched)]).reverse());
+  fill("clients", data.clients.map(c => [c.client, size(c.bytes_served),
+    c.requests.toLocaleString(), percent(c.hits, c.requests)]), "No devices yet");
+  $("count").textContent = data.file_count > data.files.length
+    ? `top ${data.files.length} of ${data.file_count.toLocaleString()}` : data.file_count;
+  fill("files", data.files.map(f => {
+    const {hostname, pathname} = new URL(f.url);
+    const name = el("span", {title: f.url}, pathname.split("/").pop() || pathname,
+                    el("br"), el("small", {}, hostname));
+    return [name, size(f.saved), size(f.size), f.hits.toLocaleString(), ago(f.last_access)];
+  }), "Nothing cached yet");
+
+  const p = data.personal;
+  $("personal-saved").textContent = size(p.saved);
+  $("personal-count").textContent = p.count.toLocaleString();
+  $("personal-size").textContent = `${size(p.size)} on disk`;
+  $("personal-reused").textContent = percent(p.reused, p.count);
+  $("personal-hits").textContent = plural(p.hits, "hit");
+  $("personal-last").textContent = p.count ? ago(p.last_access) : "–";
+}
+
+let shown;
+async function load() {
+  const mine = ++latest;
+  for (const button of range.children) {
+    button.setAttribute("aria-pressed", button.dataset.days == days);
+  }
+  try {
+    const reply = await fetch(`/dashboard/data?since=${buckets([])[0].from}`);
+    if (!reply.ok) throw new Error(await reply.text());
+    const data = await reply.json();
+    if (mine !== latest) return;  // a newer request is on its way
+    show(shown = data);
+    $("error").hidden = true;
+  } catch (e) {
+    $("error").textContent = `Can't update: ${e.message}`;
+    $("error").hidden = false;
+  }
+}
+
+range.addEventListener("click", e => {
+  if (e.target.dataset.days) { days = +e.target.dataset.days; load(); }
+});
+$("flush").addEventListener("click", async () => {
+  if (!confirm("Delete all cached files?")) return;
+  await fetch("/flush", {method: "POST"});
+  load();
+});
+addEventListener("resize", () => shown && draw(buckets(shown.hourly)));
+setInterval(() => document.hidden || $("chart").matches(":hover, :focus-within") || load(), 15000);
+load();
+</script>
+</html>

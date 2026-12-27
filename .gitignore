@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+
+# Local runtime config and state
+/config.json
+*.ips
+
+# NAC donor files and credentials must never be committed. They are device
+# credentials / Apple proprietary binaries supplied locally at setup time.
+IMDAppleServices
+hardware.plist
+cert.cer
+nac/
