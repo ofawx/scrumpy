@@ -15,6 +15,10 @@ dependencies = []
 nac = ["unicorn>=2.0"]
 dev = ["pytest>=8", "ruff>=0.6"]
 
+[project.urls]
+Repository = "https://github.com/ofawx/scrumpy"
+Releases = "https://github.com/ofawx/scrumpy/releases"
+
 [project.scripts]
 scrumpy = "scrumpy.cli:main"
 

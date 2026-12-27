@@ -135,6 +135,7 @@ jobs:
     permissions:
       contents: write
       packages: write
+      id-token: write # PyPI trusted publishing
     concurrency: publish
     env:
       IMAGE: ghcr.io/${{ github.repository }}
@@ -196,6 +197,13 @@ jobs:
           echo "major=${series%%.*}" >> "$GITHUB_OUTPUT"
           echo "series=$series" >> "$GITHUB_OUTPUT"
           echo "version=$series.$build" >> "$GITHUB_OUTPUT"
+      # Before the image, which marks the build as published. Skips existing files so it can be retried
+      - if: steps.changes.outputs.publish
+        run: pipx run build
+      - if: steps.changes.outputs.publish
+        uses: pypa/gh-action-pypi-publish@v1.14.3
+        with:
+          skip-existing: true
       - if: steps.changes.outputs.publish
         uses: docker/setup-qemu-action@v4
       - if: steps.changes.outputs.publish

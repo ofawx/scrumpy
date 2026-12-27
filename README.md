@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/ofawx/scrumpy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ofawx/scrumpy/actions/workflows/ci.yml)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
-[![MIT licence](https://img.shields.io/badge/licence-MIT-green)](LICENSE)
+[![MIT licence](https://img.shields.io/badge/licence-MIT-green)](https://github.com/ofawx/scrumpy/blob/main/LICENSE)
 
 </div>
 
@@ -30,10 +30,10 @@ I develop iOS apps on slow Australian internet, and keeping all my test devices 
 ## Quick start
 Devices find caches through Apple, so scrumpy must register. This requires the hardware identity of an **Intel** Mac. Apple rejects Apple Silicon.
 
-1. On the Intel Mac, run `python3 nac_export.py` (copy it from `src/scrumpy`). This creates `hardware.plist`
+1. On the Intel Mac, run `python3 nac_export.py` ([download it](https://github.com/ofawx/scrumpy/blob/main/src/scrumpy/nac_export.py)). This creates `hardware.plist`
 2. On the server:
    ```sh
-   pip install '.[nac]'
+   pip install 'scrumpy[nac]'
    scrumpy nac-setup hardware.plist
    scrumpy check
    echo '{"register": true}' > config.json
@@ -51,7 +51,7 @@ curl -O 'http://localhost:49558/some/file.pkg?source=swcdn.apple.com&sourceSchem
 ```
 
 ## Config
-See [config.example.json](config.example.json). All settings are optional.
+See [config.example.json](https://github.com/ofawx/scrumpy/blob/main/config.example.json). All settings are optional.
 
 | Setting | Default | |
 | --- | --- | --- |
@@ -66,7 +66,7 @@ See [config.example.json](config.example.json). All settings are optional.
 | `networks` | `[]` | Extra client networks, e.g. `["192.168.2.0/24"]` |
 | `fallback` | `false` | Also serve the rest of your public IP when no other cache is preferred |
 | `refuse_other_networks` | `false` | Refuse downloads to clients outside `addresses` and `networks`. Needs `addresses`. Apple's cache doesn't do this |
-| `public_ranges` | `[]` | For several public IPs, e.g. `["203.0.113.10-203.0.113.19"]`. Needs [DNS records](docs/install.md#several-public-ips) |
+| `public_ranges` | `[]` | For several public IPs, e.g. `["203.0.113.10-203.0.113.19"]`. Needs [DNS records](https://github.com/ofawx/scrumpy/blob/main/docs/install.md#several-public-ips) |
 | `parents` | `[]` | Caches to download from before Apple, e.g. `["192.168.1.6:49558"]` |
 | `parent_policy` | `round-robin` | Or `first-available`, `random`, `sticky-available`, `url-path-hash` |
 | `nac_dir` | `~/.local/share/scrumpy/nac` | Or `SCRUMPY_NAC_DIR` |
@@ -78,7 +78,7 @@ See [config.example.json](config.example.json). All settings are optional.
 
 The dashboard uses plain HTTP, so use a unique password.
 
-See [Install](docs/install.md) for Docker, systemd and troubleshooting.
+See [Install](https://github.com/ofawx/scrumpy/blob/main/docs/install.md) for Docker, systemd and troubleshooting.
 
 ## Development
 ```sh
@@ -88,4 +88,4 @@ ruff check
 ```
 
 ## Licence
-[MIT](LICENSE). Not affiliated with Apple. No Apple software is included, but `nac-setup` downloads a file from Apple which is subject to [Apple's licence](https://www.apple.com/legal/sla/docs/OSX1082.pdf). You are responsible for complying with it.
+[MIT](https://github.com/ofawx/scrumpy/blob/main/LICENSE). Not affiliated with Apple. No Apple software is included, but `nac-setup` downloads a file from Apple which is subject to [Apple's licence](https://www.apple.com/legal/sla/docs/OSX1082.pdf). You are responsible for complying with it.
