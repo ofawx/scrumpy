@@ -4,9 +4,17 @@ Clients need access to port 49558. The server needs outbound internet access. No
 ## Docker
 ```sh
 cp config.example.json config.json
-docker compose build
 SCRUMPY_PASSWORD=something docker compose up -d
 ```
+
+This uses `ghcr.io/ofawx/scrumpy:latest`, built from `main` for amd64 and arm64. Each build is also tagged with its commit, e.g. `sha-86016f3`. To update:
+
+```sh
+docker compose pull
+SCRUMPY_PASSWORD=something docker compose up -d
+```
+
+To build it yourself, run `docker compose build` before `up`.
 
 To register with Apple, set `register` to `true` and `addresses` to the Docker host's address in `config.json`, then run this before `up`:
 
@@ -16,6 +24,8 @@ docker compose run --rm scrumpy check
 ```
 
 The cache and identity are stored in the `scrumpy-data` volume.
+
+If clients reach the container through NAT, `refuse_other_networks` sees the Docker gateway's address instead of theirs. Use host networking with it.
 
 ## systemd
 ```sh
@@ -39,8 +49,6 @@ Start it:
 ```sh
 sudo systemctl enable --now scrumpy
 ```
-
-If clients reach the container through NAT, `refuse_other_networks` sees the Docker gateway's address instead of theirs. Use host networking with it.
 
 ## Several public IPs
 Set `public_ranges` to all of them, then print the DNS records:

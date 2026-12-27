@@ -57,16 +57,73 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t scrumpy .
-      - name: Healthcheck
+      - run: cp config.example.json config.json
+      - run: docker compose build
+      - run: docker compose up -d --wait --wait-timeout 90
+      - run: curl -fsS http://127.0.0.1:49558/capabilities
+      - run: docker compose exec -T scrumpy python -c 'import unicorn'
+      - name: Stops cleanly
         run: |
-          docker run -d --name scrumpy --health-interval 2s -p 49558:49558 scrumpy
-          for _ in $(seq 30); do
-            test "$(docker inspect -f '{{.State.Health.Status}}' scrumpy)" = healthy && break
-            sleep 1
-          done
-          curl -fsS http://127.0.0.1:49558/capabilities
-          docker stop scrumpy
-          test "$(docker inspect -f '{{.State.ExitCode}}' scrumpy)" = 0
+          docker compose stop
+          test "$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq scrumpy)")" = 0
       - if: always()
-        run: docker logs scrumpy
+        run: docker compose logs
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test, docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    concurrency: publish
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Compares with the published image, not the last push, in case that push failed CI
+      - name: Check for changes
+        id: changes
+        run: |
+          paths=(Dockerfile .dockerignore pyproject.toml uv.lock src)
+          published=
+          if docker pull -q "$IMAGE:latest"; then
+            published=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE:latest")
+          fi
+          if ! git cat-file -e "$published^{commit}"; then
+            echo "No usable published image"
+          elif git merge-base --is-ancestor HEAD "$published"; then
+            echo "Already published $published"
+            exit
+          elif git diff --quiet "$published" HEAD -- "${paths[@]}"; then
+            echo "Image source unchanged since $published"
+            exit
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+      - if: steps.changes.outputs.publish
+        uses: docker/setup-qemu-action@v4
+      - if: steps.changes.outputs.publish
+        uses: docker/setup-buildx-action@v4
+      - if: steps.changes.outputs.publish
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest
+            type=sha
+      - if: steps.changes.outputs.publish
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
