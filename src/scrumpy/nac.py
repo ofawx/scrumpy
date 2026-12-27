@@ -9,11 +9,8 @@ from pathlib import Path
 from random import Random, SystemRandom
 from typing import Any
 
-try:
-    import unicorn
-    from unicorn import x86_const as x86
-except ImportError:
-    unicorn = None
+import unicorn
+from unicorn import x86_const as x86
 
 BINARY_SHA256 = (  # same code, different signature
     "ba024aac6b3cc5ce09844bd3dcec74aee12f75939620118009a6ffc757783aac",  # 757.8
@@ -429,8 +426,6 @@ class Nac:
         iokit, disk = _parse_hardware(hardware)
         if sha256(binary).hexdigest() not in BINARY_SHA256:
             raise NacError("Wrong IMDAppleServices build")
-        if unicorn is None:
-            raise NacError("Unicorn isn't installed, run pip install 'scrumpy[nac]'")
         self._process = _Process(x86_64_slice(binary), iokit, disk, random or SystemRandom())
         self._context = 0
 

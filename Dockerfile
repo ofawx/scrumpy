@@ -7,10 +7,10 @@ ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
-RUN uv sync --locked --no-cache --extra nac --no-install-project
+RUN uv sync --locked --no-cache --no-install-project
 COPY README.md LICENSE ./
 COPY src ./src
-RUN uv sync --locked --no-cache --extra nac --no-editable
+RUN uv sync --locked --no-cache --no-editable
 
 
 FROM python:3.15-slim-bookworm

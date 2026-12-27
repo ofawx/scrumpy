@@ -65,7 +65,6 @@ def test_missing_and_damaged_files(tmp_path, exported):
 
 @pytest.mark.skipif(not (SHARED / "IMDAppleServices").is_file(), reason="set SCRUMPY_NAC_DIR")
 def test_apples_code(tmp_path, exported):
-    pytest.importorskip("unicorn")
     for name in ("IMDAppleServices", "cert.cer"):
         (tmp_path / name).symlink_to(SHARED / name)
     exported.rename(tmp_path / "hardware.plist")
