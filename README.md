@@ -1,9 +1,31 @@
-# scrumpy
-A lightweight Apple Content Caching server for non-Mac hosts.
+<div align="center">
 
-I develop iOS apps on slow Australian internet, and keeping all my test devices up to date took hours.
+# 🍎 scrumpy
 
-Caches macOS and iOS updates, App Store apps and iCloud files on your network. Python 3.10+, no dependencies.
+**Download Apple updates once, then share them with every device on your network.**
+
+[![CI](https://github.com/ofawx/scrumpy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ofawx/scrumpy/actions/workflows/ci.yml)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+[![MIT licence](https://img.shields.io/badge/licence-MIT-green)](LICENSE)
+
+</div>
+
+scrumpy is a lightweight Apple [Content Caching](https://support.apple.com/guide/deployment/intro-to-content-caching-depde72e125f/web) server for non-Mac hosts. macOS has one built in, but it needs a Mac that's always on. scrumpy runs on a Linux server or in Docker instead.
+
+I develop iOS apps on slow Australian internet, and keeping all my test devices up to date took hours. Now each update only has to download once.
+
+**Why "scrumpy"?** It's a rough, strong cider from England's West Country, traditionally made from whatever apples were lying around. *Scrumping* is pinching apples from someone else's orchard. This keeps a local stash of Apple's.
+
+## How it works
+1. scrumpy registers with Apple as a cache for your network
+2. Your devices ask Apple for a nearby cache and find scrumpy, with no setup on the devices
+3. The first device to want a file downloads it through scrumpy, which keeps a copy
+4. Every device after that gets it at local network speed
+
+## Features
+- **Caches** macOS and iOS updates, App Store apps and iCloud files
+- **Dashboard** showing traffic, devices and what's in the cache
+- **Works with other caches**, sharing everything except iCloud files between them
 
 ## Quick start
 Devices find caches through Apple, so scrumpy must register. This requires the hardware identity of an **Intel** Mac. Apple rejects Apple Silicon.
