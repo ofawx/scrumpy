@@ -9,7 +9,35 @@ permissions:
   contents: read
 
 jobs:
+  # Pull requests run only what they can affect. Pushes run everything, as publish relies on it
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      test: ${{ steps.filter.outputs.test }}
+      export: ${{ steps.filter.outputs.export }}
+      docker: ${{ steps.filter.outputs.docker }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - id: filter
+        run: |
+          # A pull request is checked out as a merge commit, whose first parent is the base
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+          fi
+          check() {
+            if [[ $GITHUB_EVENT_NAME != pull_request ]] || grep -qE "^($2|\.github/workflows/)" <<< "$files"; then
+              echo "$1=true" | tee -a "$GITHUB_OUTPUT"
+            fi
+          }
+          check test 'src/|tests/|pyproject\.toml$'
+          check export 'src/scrumpy/nac_export\.py$'
+          check docker 'src/|pyproject\.toml$|uv\.lock$|Dockerfile$|\.dockerignore$|docker-compose\.yml$|config\.example\.json$'
+
   test:
+    needs: changes
+    if: needs.changes.outputs.test
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -30,6 +58,8 @@ jobs:
 
   # Doesn't contact Apple with the runner's identity
   export:
+    needs: changes
+    if: needs.changes.outputs.export
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -50,6 +80,8 @@ jobs:
         run: rm -f hardware.plist
 
   docker:
+    needs: changes
+    if: needs.changes.outputs.docker
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
