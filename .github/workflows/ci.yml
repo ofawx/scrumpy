@@ -42,13 +42,13 @@ jobs:
             all=true
           fi
           check() {
-            if [[ $all ]] || grep -qE "^($2|\.github/workflows/)" <<< "$files"; then
+            if [[ $all ]] || grep -qE "^($2)" <<< "$files"; then
               echo "$1=true" | tee -a "$GITHUB_OUTPUT"
             fi
           }
-          check test 'src/|tests/|pyproject\.toml$'
+          check test '\.github/workflows/|src/|tests/|pyproject\.toml$'
           check export 'src/scrumpy/nac_export\.py$'
-          check docker 'src/|pyproject\.toml$|uv\.lock$|Dockerfile$|\.dockerignore$|docker-compose\.yml$|config\.example\.json$'
+          check docker '\.github/workflows/|src/|pyproject\.toml$|uv\.lock$|Dockerfile$|\.dockerignore$|docker-compose\.yml$|config\.example\.json$'
 
   test:
     needs: changes
@@ -121,9 +121,17 @@ jobs:
     needs: [changes, test, export, docker]
     if: always()
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
     steps:
-      - run: exit 1
-        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+      # Not needs.*.result, which missed a Mac job cancelled for lack of a runner
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
+            --jq '.jobs[] | select(.name != "ci" and .name != "publish") | "\(.conclusion) \(.name)"')
+          echo "$jobs"
+          ! grep -qvE '^(success|skipped) ' <<< "$jobs"
 
   publish:
     # test may be skipped, such as for a Dockerfile change
