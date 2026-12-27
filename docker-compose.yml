@@ -1,9 +1,13 @@
 services:
   scrumpy:
+    image: ghcr.io/ofawx/scrumpy:latest
     build: .
-    image: scrumpy
     restart: unless-stopped
     stop_grace_period: 30s
+    read_only: true
+    tmpfs: /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     ports:
       - "49558:49558"
     volumes:
