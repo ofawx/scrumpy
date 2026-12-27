@@ -9,9 +9,12 @@ permissions:
   contents: read
 
 jobs:
-  # Pull requests run only what they can affect. Pushes run everything, as publish relies on it
+  # Runs only what the changes can affect
   changes:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       test: ${{ steps.filter.outputs.test }}
       export: ${{ steps.filter.outputs.export }}
@@ -19,15 +22,27 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: 0
       - id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # A pull request is checked out as a merge commit, whose first parent is the base
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
-            files=$(git diff --name-only --no-renames HEAD^1 HEAD)
+            # A pull request is checked out as a merge commit, whose first parent is the base
+            base=HEAD^1
+          else
+            # Not the previous push, so changes that failed CI are checked and published again
+            base=$(gh run list --workflow ci.yml --branch main --event push --status success \
+              --limit 1 --json headSha --jq '.[0].headSha')
+          fi
+          all=
+          if git cat-file -e "$base^{commit}"; then
+            files=$(git diff --name-only --no-renames "$base" HEAD)
+          else
+            all=true
           fi
           check() {
-            if [[ $GITHUB_EVENT_NAME != pull_request ]] || grep -qE "^($2|\.github/workflows/)" <<< "$files"; then
+            if [[ $all ]] || grep -qE "^($2|\.github/workflows/)" <<< "$files"; then
               echo "$1=true" | tee -a "$GITHUB_OUTPUT"
             fi
           }
@@ -111,7 +126,10 @@ jobs:
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
 
   publish:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # test may be skipped, such as for a Dockerfile change
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      !cancelled() && !failure() && needs.docker.result == 'success'
     needs: [test, docker]
     runs-on: ubuntu-latest
     permissions:
