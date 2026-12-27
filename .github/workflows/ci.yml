@@ -193,6 +193,7 @@ jobs:
             git push origin "refs/tags/v$series.$build"
           fi
           sed -i "s/^__version__ = .*/__version__ = \"$series.$build\"/" src/scrumpy/__init__.py
+          echo "major=${series%%.*}" >> "$GITHUB_OUTPUT"
           echo "series=$series" >> "$GITHUB_OUTPUT"
           echo "version=$series.$build" >> "$GITHUB_OUTPUT"
       - if: steps.changes.outputs.publish
@@ -207,6 +208,7 @@ jobs:
           tags: |
             type=raw,value=${{ steps.build.outputs.version }}
             type=raw,value=${{ steps.build.outputs.series }}
+            type=raw,value=${{ steps.build.outputs.major }}
             type=raw,value=latest
             type=sha
           labels: |
