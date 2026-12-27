@@ -33,7 +33,7 @@ Devices find caches through Apple, so scrumpy must register. This requires the h
 1. On the Intel Mac, run `python3 nac_export.py` ([download it](https://github.com/ofawx/scrumpy/blob/main/src/scrumpy/nac_export.py)). This creates `hardware.plist`
 2. On the server:
    ```sh
-   pip install 'scrumpy[nac]'
+   pip install scrumpy
    scrumpy nac-setup hardware.plist
    scrumpy check
    echo '{"register": true}' > config.json
@@ -82,7 +82,7 @@ See [Install](https://github.com/ofawx/scrumpy/blob/main/docs/install.md) for Do
 
 ## Development
 ```sh
-pip install -e '.[nac,dev]'
+pip install -e '.[dev]'
 pytest
 ruff check
 ```

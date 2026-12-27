@@ -67,7 +67,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
-      - run: pip install -e '.[nac,dev]'
+      - run: pip install -e '.[dev]'
       - run: ruff check src tests && ruff format --check src tests
       - run: pytest -q
 
@@ -108,7 +108,6 @@ jobs:
       - run: docker compose build
       - run: docker compose up -d --wait --wait-timeout 90
       - run: curl -fsS http://127.0.0.1:49558/capabilities
-      - run: docker compose exec -T scrumpy python -c 'import unicorn'
       - name: Stops cleanly
         run: |
           docker compose stop

@@ -9,10 +9,9 @@ description = "Apple Content Caching for non-Mac hosts"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-dependencies = []
+dependencies = ["unicorn>=2.0"]
 
 [project.optional-dependencies]
-nac = ["unicorn>=2.0"]
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.urls]

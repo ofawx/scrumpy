@@ -105,23 +105,23 @@ wheels = [
 [[package]]
 name = "scrumpy"
 source = { editable = "." }
+dependencies = [
+    { name = "unicorn" },
+]
 
 [package.optional-dependencies]
 dev = [
     { name = "pytest" },
     { name = "ruff" },
 ]
-nac = [
-    { name = "unicorn" },
-]
 
 [package.metadata]
 requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
-    { name = "unicorn", marker = "extra == 'nac'", specifier = ">=2.0" },
+    { name = "unicorn", specifier = ">=2.0" },
 ]
-provides-extras = ["nac", "dev"]
+provides-extras = ["dev"]
 
 [[package]]
 name = "tomli"

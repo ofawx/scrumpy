@@ -32,7 +32,7 @@ Run these from a clone of the repo, which has the config and service files.
 
 ```sh
 sudo python3 -m venv /opt/scrumpy
-sudo /opt/scrumpy/bin/pip install 'scrumpy[nac]'
+sudo /opt/scrumpy/bin/pip install scrumpy
 sudo ln -s /opt/scrumpy/bin/scrumpy /usr/local/bin/scrumpy
 sudo useradd --system --home-dir /var/lib/scrumpy --shell /usr/sbin/nologin scrumpy
 sudo install -d -o scrumpy -g scrumpy /var/lib/scrumpy
@@ -55,7 +55,7 @@ sudo systemctl enable --now scrumpy
 To update:
 
 ```sh
-sudo /opt/scrumpy/bin/pip install --upgrade 'scrumpy[nac]'
+sudo /opt/scrumpy/bin/pip install --upgrade scrumpy
 sudo systemctl restart scrumpy
 ```
 
