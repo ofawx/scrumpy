@@ -7,7 +7,7 @@ cp config.example.json config.json
 SCRUMPY_PASSWORD=something docker compose up -d
 ```
 
-This uses `ghcr.io/ofawx/scrumpy:latest`, built from `main` for amd64 and arm64. Each build is also tagged with its commit, e.g. `sha-86016f3`. To update:
+This uses `ghcr.io/ofawx/scrumpy:latest`, built from `main` for amd64 and arm64. Each build has a [release](https://github.com/ofawx/scrumpy/releases) and its own tag, e.g. `0.1.7`. `0.1` follows the latest 0.1 build. Builds are also tagged with their commit, e.g. `sha-86016f3`. To update:
 
 ```sh
 docker compose pull

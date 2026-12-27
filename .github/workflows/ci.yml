@@ -133,7 +133,7 @@ jobs:
     needs: [test, docker]
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       packages: write
     concurrency: publish
     env:
@@ -153,8 +153,14 @@ jobs:
         run: |
           paths=(Dockerfile .dockerignore pyproject.toml uv.lock src)
           published=
+          released=
           if docker pull -q "$IMAGE:latest"; then
             published=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$IMAGE:latest")
+            released=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE:latest")
+          fi
+          # Lets the release step retry if it failed after the image was pushed
+          if git rev-parse -q --verify "refs/tags/v$released" > /dev/null; then
+            echo "version=$released" >> "$GITHUB_OUTPUT"
           fi
           if ! git cat-file -e "$published^{commit}"; then
             echo "No usable published image"
@@ -166,6 +172,29 @@ jobs:
             exit
           fi
           echo "publish=true" >> "$GITHUB_OUTPUT"
+      # Tags before building, so a build number is never reused for a different commit
+      - if: steps.changes.outputs.publish
+        name: Tag the build
+        id: build
+        run: |
+          series=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/scrumpy/__init__.py)
+          if ! [[ $series =~ ^[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::__version__ must be MAJOR.MINOR, got '$series'"
+            exit 1
+          fi
+          last_build() {
+            sed -nE 's/^v[0-9]+\.[0-9]+\.([0-9]+)$/\1/p' | sort -n | tail -n 1
+          }
+          build=$(git tag --points-at HEAD -l "v$series.*" | last_build)
+          if [ -z "$build" ]; then
+            build=$(git tag -l "v$series.*" | last_build)
+            build=$((${build:--1} + 1))
+            git tag "v$series.$build"
+            git push origin "refs/tags/v$series.$build"
+          fi
+          sed -i "s/^__version__ = .*/__version__ = \"$series.$build\"/" src/scrumpy/__init__.py
+          echo "series=$series" >> "$GITHUB_OUTPUT"
+          echo "version=$series.$build" >> "$GITHUB_OUTPUT"
       - if: steps.changes.outputs.publish
         uses: docker/setup-qemu-action@v4
       - if: steps.changes.outputs.publish
@@ -176,8 +205,12 @@ jobs:
         with:
           images: ${{ env.IMAGE }}
           tags: |
+            type=raw,value=${{ steps.build.outputs.version }}
+            type=raw,value=${{ steps.build.outputs.series }}
             type=raw,value=latest
             type=sha
+          labels: |
+            org.opencontainers.image.version=${{ steps.build.outputs.version }}
       - if: steps.changes.outputs.publish
         uses: docker/build-push-action@v7
         with:
@@ -186,3 +219,11 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      - if: steps.build.outputs.version || steps.changes.outputs.version
+        name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.build.outputs.version || steps.changes.outputs.version }}
+        run: |
+          gh release view "$TAG" > /dev/null ||
+            gh release create "$TAG" --verify-tag --generate-notes
