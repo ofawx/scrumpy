@@ -212,6 +212,20 @@ def test_flushed_while_downloading(origin, server):
     assert not server.cache.files()
 
 
+def test_asked_again_after_a_flush(ask, origin, server):
+    origin.pace = threading.Event()
+    with open_get(server, origin) as sock:
+        read_until(sock, 512)
+        server.cache.flush()
+        origin.pace, held_up = None, origin.pace
+        assert ask(origin.source()).body == origin.body
+        held_up.set()
+        assert sock.recv(4096) == origin.body[512:]
+    assert settled(server)
+    assert server.cache.get(origin.url())
+    assert server.cache.path(origin.url()).read_bytes() == origin.body
+
+
 @pytest.mark.parametrize(("near", "twice"), [(10**9, 0), (50_000, 40 * 4096)])
 def test_random_ranges_at_once(ask, origin, server, monkeypatch, near, twice):
     monkeypatch.setattr(assets, "NEAR", near)

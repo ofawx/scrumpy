@@ -97,14 +97,16 @@ def cloud(server):
 
 
 @pytest.fixture
-def fetch(ask, cloud):
+def fetch(ask, cloud, server):
 
     def fetch(url=None, bytes=None, token=None, method="GET", body=None, **headers):
         url = url or cloud.url()
         if bytes:
             headers["Range"] = f"bytes={bytes}"
         headers["X-Apple-Cache-iCloud"] = make_token(url) if token is None else token
-        return ask(target(url), method, body, **headers)
+        reply = ask(target(url), method, body, **headers)
+        assert eventually(lambda: not server.pieces)  # it's cached just after it's sent
+        return reply
 
     return fetch
 

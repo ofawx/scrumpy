@@ -91,7 +91,8 @@ class Asset:
         self.spans, self.file = spans, file
         self.ranged = True  # until upstream ignores a Range
         self.users = 0
-        self.lost = False
+        self.outdated = False  # Apple has a different version
+        self.lost = False  # no longer in the cache, only used by those already reading it
         self.readers: list[Reader] = []
         self.fetches: list[Fetch] = []
         self.changed = threading.Condition()
@@ -120,7 +121,7 @@ class Asset:
         fetch = None
         with self.changed:
             while (stop := self.held_to(reader.at)) == reader.at < reader.stop:
-                if self.lost:
+                if self.outdated:
                     raise Changed("the file changed")
                 if fetch and fetch.error and not fetch.progressed:
                     raise fetch.error
@@ -285,7 +286,7 @@ class Assets:
 
     def join(self, url: str) -> Asset | None:
         with self.lock:
-            if not (asset := self.live.get(url)):
+            if not (asset := self.current(url)):
                 if not (held := self.cache.held(url)):
                     return None
                 asset = self.add(url, *held)
@@ -294,11 +295,20 @@ class Assets:
 
     def create(self, url: str, headers: dict[str, str], total: int) -> tuple[Asset, bool]:
         with self.lock:
-            asset = self.live.get(url)
+            asset = self.current(url)
             if new := not asset:
                 asset = self.add(url, self.cache.begin(url, headers, total), total, [])
             asset.users += 1
             return asset, new
+
+    def current(self, url: str) -> Asset | None:
+        asset = self.live.get(url)
+        if asset and not self.cache.held(url):  # removed since, so start a new one
+            with self.cache.lock:
+                asset.lost = True
+            del self.live[url]
+            return None
+        return asset
 
     def add(self, url: str, headers: dict[str, str], total: int, spans: list) -> Asset:
         file = self.cache.path(url).open("r+b", buffering=0)
@@ -322,6 +332,7 @@ class Assets:
 
     def forget(self, asset: Asset) -> None:
         log.info("%s changed, starting again", asset.url)
+        asset.outdated = True
         with self.lock:
             if self.live.get(asset.url) is asset:
                 del self.live[asset.url]
