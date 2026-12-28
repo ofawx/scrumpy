@@ -27,6 +27,7 @@ def test_status(ask, origin, server):
     ask(origin.source())
     ask(origin.source(), Range="bytes=0-9")
     assert eventually(lambda: server.cache.totals()["bytes_served"] == 1034)
+    assert eventually(lambda: not server.assets.live)
     status = plistlib.loads(ask("/status").body)
     assert (status["Requests"], status["CacheHits"], status["CacheMisses"]) == (2, 1, 1)
     assert (status["BytesFetched"], status["BytesServed"]) == (1024, 1034)
@@ -83,6 +84,7 @@ def test_dashboard_data(ask, origin, server):
     ask(origin.source())
     ask(origin.source())
     assert eventually(lambda: server.cache.totals()["bytes_served"] == 2048)
+    assert eventually(lambda: not server.assets.live)
     server.cache.query("INSERT INTO traffic (hour, client, requests) VALUES (0, 'old', 1)")
 
     data = json.loads(ask("/dashboard/data?since=3600").body)
@@ -100,6 +102,7 @@ def test_dashboard_splits_public_and_personal(ask, origin, server):
         for _ in range(times):
             ask(origin.source(path))
     assert eventually(lambda: server.cache.totals()["bytes_served"] == 6 * 1024)
+    assert eventually(lambda: not server.assets.live)
     for start in (0, 5):
         file = server.cache.tmp / "download"
         file.write_bytes(b"x" * 5)

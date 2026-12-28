@@ -157,7 +157,9 @@ class Neighbours:
     def is_loop(self, headers) -> bool:
         return bool(self.guid) and self.guid in headers.get("Via", "") + headers.get(ROUTE, "")
 
-    def sources(self, url: str, incoming) -> Iterator[tuple[Neighbour, HTTPResponse]]:
+    def sources(
+        self, url: str, incoming, wanted: str = ""
+    ) -> Iterator[tuple[Neighbour, HTTPResponse]]:
         if not shareable(url):
             return
         via, route = incoming.get("Via", ""), incoming.get(ROUTE, "")
@@ -169,6 +171,8 @@ class Neighbours:
             "Via": f"{via}, " * bool(via) + f"1.1 {self.guid} ({SERVER} 265.40.2)",
             "X-Apple-Cache-Session": b64encode(token_bytes(9)).decode(),
         }
+        if wanted:
+            headers["Range"] = wanted
         from_peer = SERVER in via and not hops
         if not from_peer and (peer := self.find(target, headers)):
             with suppress(OSError, HTTPException):
@@ -192,6 +196,7 @@ class Neighbours:
         if not (peers := [peer for peer in self.peers if peer.available]):
             return None
         headers = headers | {QUERY: f"v=1; guid={self.guid}"}
+        headers.pop("Range", None)  # it's asking about the whole file
 
         def has_it(peer: Neighbour) -> bool:
             with peer.ask(target, headers, "HEAD") as resp:
@@ -230,7 +235,7 @@ class Neighbours:
 
 def usable(resp: HTTPResponse) -> bool:
     # Without a length, a dropped connection looks like the end of the file
-    if resp.status == 200 and (resp.length is not None or resp.chunked):
+    if resp.status in (200, 206) and (resp.length is not None or resp.chunked):
         return True
     resp.close()
     return False

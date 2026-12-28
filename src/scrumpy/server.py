@@ -12,7 +12,6 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from email.message import Message
-from errno import ENOSPC
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -29,15 +28,28 @@ from urllib.request import (
 
 from . import personal
 from .allow import AllowList
-from .cache import KEEP_HEADERS, Cache, Entry
+from .assets import (
+    Asset,
+    Assets,
+    Busy,
+    Changed,
+    Reader,
+    Source,
+    UpstreamError,
+    body_span,
+    can_stitch,
+)
+from .cache import Cache, Entry, relayed
 from .icloud import TokenError, check_token
 from .manage import ROUTES
-from .neighbours import NOTIFY, QUERY, REPLY, SERVER, Neighbours, fields
+from .neighbours import NOTIFY, QUERY, REPLY, SERVER, Neighbour, Neighbours, fields
+from .personal import Piece
 from .registration import Registration, server_guid
 
 log = logging.getLogger("scrumpy")
 
 CHUNK = 256 * 1024
+COUNT_EVERY = 64 * 1024**2
 MAX_IGNORED_BODY = 16 * 1024**2
 ICLOUD = "X-Apple-Cache-iCloud"
 
@@ -73,11 +85,6 @@ def parse_range(header: str, size: int) -> tuple[int, int]:
     if start > end:
         raise ValueError(f"range outside {size} bytes: {header}")
     return start, end
-
-
-def relayed(headers: Message) -> dict[str, str]:
-    names = KEEP_HEADERS | {"content-range"}
-    return {k.lower(): v for k, v in headers.items() if k.lower() in names}
 
 
 @dataclass
@@ -119,6 +126,7 @@ class Server(ThreadingHTTPServer):
     ):
         super().__init__(address, Handler)
         self.cache = cache
+        self.assets = Assets(cache)
         self.allow = allow
         self.password = password
         self.personal = personal
@@ -131,6 +139,7 @@ class Server(ThreadingHTTPServer):
         self.no_redirects = build_opener(ProxyHandler({}), NoRedirects())
         self.lock = threading.Lock()
         self.fetching: dict[str, threading.Event] = {}
+        self.pieces: dict[str, Piece] = {}
         for leftover in cache.tmp.iterdir():
             leftover.unlink()
 
@@ -231,9 +240,8 @@ class Handler(BaseHTTPRequestHandler):
         # iCloud files stay on one cache. A 403 would stop the peer asking about other files.
         if ICLOUD in self.headers or not self.server.allow.allows(url):
             return self.reply(404)
-        try:
-            size = self.server.cache.path(url).stat().st_size
-        except FileNotFoundError:
+        _, size, spans = self.server.cache.held(url) or ({}, 0, [])
+        if spans != [(0, size)]:
             return self.reply(404)
         self.reply(200, headers={REPLY: f"v=1; bytes={size}/{size}; downloading=0"})
 
@@ -271,51 +279,169 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, f"not an allowed origin: {url}\n")
         log.info("%s %s for %s", self.command, url, client)
 
+        cache.count(client, requests=1)
         try:
             if self.command == "HEAD":
-                entry = cache.get(url)
-                cache.count(client, requests=1, hits=int(bool(entry)))
-                return self.send_entry(entry) if entry else self.relay_head(self.open(url))
-            # Caches with each other as parents would wait forever
-            may_loop = SERVER in self.headers.get("Via", "") and self.server.neighbours.parents
-            with self.server.first_in(url, wait=not may_loop):
-                entry = cache.get(url)
-                cache.count(client, requests=1, hits=int(bool(entry)))
-                if not entry:
-                    got = self.fetch(url)
-                    entry = cache.add(url, got.status, got.headers, got.file, got.fetched)
-        except Busy:
-            return self.reply(503, "already downloading\n")
-        except UpstreamError as e:
-            return self.reply(502, f"upstream fetch failed: {e}\n")
-
-        if entry:
-            return self.send_entry(entry)
-        try:
-            self.send_file(got.file, got.size, got.headers, got.status)
-        finally:
-            got.file.unlink()
-
-    def fetch(self, url: str) -> Download:
-        for neighbour, resp in self.server.neighbours.sources(url, self.headers):
+                return self.send_head(url)
             try:
-                got = self.download(resp, from_origin=False)
-            except UpstreamError as e:
-                log.warning("%s failed: %s", neighbour, e)
-                if getattr(e.__cause__, "errno", None) != ENOSPC:
-                    neighbour.failed()
-                continue
-            neighbour.failures = 0
-            log.info("fetched %s from %s", url, neighbour)
-            return got
-        return self.download(self.open(url))
+                self.send_shared(url)
+            except Changed:
+                self.send_shared(url)
+        except Busy:
+            self.reply(503, "already downloading\n")
+        except UpstreamError as e:
+            self.reply(502, f"upstream fetch failed: {e}\n")
 
-    def open(self, url: str, headers: dict | None = None, opener: OpenerDirector | None = None):
-        if headers is None:
-            headers = {"User-Agent": "scrumpy", "Accept-Encoding": "identity"}
-            headers |= {k: v for k in ("Accept", "Accept-Language") if (v := self.headers.get(k))}
+    def send_head(self, url: str) -> None:
+        if not (held := self.server.cache.held(url)):
+            return self.relay_head(self.open(url, self.upstream_headers()))
+        self.server.cache.count(self.client_address[0], hits=1)
+        headers, size, spans = held
+        if plan := self.choose(headers, size, cached=spans == [(0, size)]):
+            status, headers, _, _ = plan
+            self.start(status, headers)
+
+    def send_shared(self, url: str) -> None:
+        cache, assets = self.server.cache, self.server.assets
+        # Caches with each other as parents would wait forever
+        parents = self.server.neighbours.parents
+        may_loop = bool(SERVER in self.headers.get("Via", "") and parents)
+        incoming, client = self.headers, self.client_address[0]
+
+        def sources(wanted: str) -> Iterator[Source]:
+            yield from self.server.neighbours.sources(url, incoming, wanted)
+            headers = self.upstream_headers(incoming)
+            if wanted:
+                headers["Range"] = wanted
+            yield None, self.open(url, headers, method="GET")
+
+        reader = Reader(0, 0, client, sources, may_loop)
+        first = got = None
+        with self.server.first_in(url, wait=not may_loop):
+            entry = cache.get(url)
+            asset = None if entry else assets.join(url)
+            if not entry and not asset:
+                asset, first, got = self.begin(url, reader)
+                if got:
+                    entry = cache.add(url, got.status, got.headers, got.file, got.fetched)
+        if entry:
+            if not got:
+                cache.count(client, hits=1)
+            return self.send_entry(entry)
+        if got:
+            try:
+                return self.send_file(got.file, got.size, got.headers, got.status)
+            finally:
+                got.file.unlink()
+        if not asset:
+            return self.relay(*first)
         try:
-            request = Request(url, headers=headers, method=self.command)
+            self.send_pieces(asset, reader, new=bool(first))
+        finally:
+            assets.leave(asset)
+
+    def begin(
+        self, url: str, reader: Reader
+    ) -> tuple[Asset | None, Source | None, Download | None]:
+        """Asks for a new file. Returns how to send it: in pieces, straight through or whole."""
+        cache = self.server.cache
+        wanted = self.headers.get("Range", "").strip()
+        if not re.fullmatch(r"bytes=(\d+-\d*|-\d+)", wanted, re.ASCII):
+            wanted = ""
+        for neighbour, resp in reader.sources(wanted):
+            span = body_span(resp)
+            keep = bool(span) and cache.keeps(resp.headers, span[2])
+            if keep and span[2] and can_stitch(resp.headers):
+                asset, new = self.server.assets.create(url, dict(resp.headers.items()), span[2])
+                if not new:
+                    resp.close()
+                    return asset, None, None
+                asset.ranged = not wanted or resp.status == 206
+                asset.start(reader, (neighbour, resp))
+                return asset, (neighbour, resp), None
+            if span and not (keep and resp.status == 200):
+                return None, (neighbour, resp), None
+            try:
+                got = self.download(resp, from_origin=not neighbour)
+            except UpstreamError as e:
+                if not neighbour:
+                    raise
+                log.warning("%s failed: %s", neighbour, e)
+                neighbour.failed()
+                continue
+            if neighbour:
+                neighbour.failures = 0
+                log.info("fetched %s from %s", url, neighbour)
+            return None, None, got
+        raise UpstreamError("no response")
+
+    def send_pieces(self, asset: Asset, reader: Reader, new: bool) -> None:
+        cache = self.server.cache
+        with asset.reading(reader):
+            whole = not new and asset.holds(0, asset.total)
+            if not (plan := self.choose(asset.headers, asset.total, cached=whole)):
+                return
+            status, headers, start, length = plan
+            reader.at, reader.stop = start, start + length
+            if not new and asset.holds(reader.at, reader.stop):
+                cache.hit(asset.url)
+                cache.count(reader.client, hits=1)
+            asset.wait(reader)  # an error can still have its own status
+            self.start(status, headers)
+            sent = 0
+            try:
+                while reader.at < reader.stop:
+                    ready = asset.wait(reader)
+                    data = asset.read(reader.at, min(CHUNK, ready - reader.at))
+                    self.connection.sendall(data)
+                    reader.at += len(data)
+                    sent += len(data)
+                    if sent >= COUNT_EVERY:
+                        self.count_sent(asset.url, sent)
+                        sent = 0
+            except (UpstreamError, Busy) as e:
+                log.warning("Cut short %s for %s: %s", asset.url, reader.client, e)
+                self.close_connection = True  # so the device can tell
+            finally:
+                self.count_sent(asset.url, sent)
+
+    def count_sent(self, url: str, size: int) -> None:
+        self.server.cache.sent(url, size)
+        self.server.cache.count(self.client_address[0], bytes_served=size)
+
+    def relay(self, neighbour: Neighbour | None, resp) -> None:
+        """Sends a file that can't be cached straight through."""
+        client, size = self.client_address[0], 0
+        with resp:
+            length = resp.length
+            headers = {"Accept-Ranges": "bytes", "Content-Length": str(length)}
+            self.start(resp.status, relayed(resp.headers) | headers)
+            try:
+                while size < length:
+                    try:
+                        data = resp.read1(CHUNK)
+                    except (OSError, HTTPException) as e:
+                        log.warning("Download failed: %s", e)
+                        data = b""
+                    if not data:
+                        self.close_connection = True
+                        if neighbour:
+                            neighbour.failed()
+                        break
+                    size += len(data)
+                    self.connection.sendall(data)
+            finally:
+                fetched = 0 if neighbour else size
+                self.server.cache.count(client, bytes_served=size, bytes_fetched=fetched)
+
+    def upstream_headers(self, incoming: Message | None = None) -> dict[str, str]:
+        incoming = incoming or self.headers
+        headers = {"User-Agent": "scrumpy", "Accept-Encoding": "identity"}
+        return headers | {k: v for k in ("Accept", "Accept-Language") if (v := incoming.get(k))}
+
+    def open(self, url: str, headers: dict, opener: OpenerDirector | None = None, method: str = ""):
+        try:
+            request = Request(url, headers=headers, method=method or self.command)
             opener = opener or self.server.opener
             return opener.open(request, timeout=self.server.upstream_timeout)
         except HTTPError as e:
@@ -352,28 +478,44 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def send_entry(self, entry: Entry) -> None:
-        etag = entry.headers.get("etag")
-        if etag and self.headers.get("If-None-Match") == etag:
-            names = ("etag", "last-modified", "cache-control", "expires")
-            return self.start(304, {k: v for k, v in entry.headers.items() if k in names})
-        headers = dict(entry.headers)
-        if entry.size:
-            headers["X-Apple-Cached-Ranges"] = f"0-{entry.size - 1}"
-        self.send_file(self.server.cache.path(entry.url), entry.size, headers, url=entry.url)
+        if plan := self.choose(entry.headers, entry.size, cached=True):
+            status, headers, start, length = plan
+            self.send_bytes(
+                self.server.cache.path(entry.url), status, headers, start, length, entry.url
+            )
 
-    def send_file(
-        self, file: Path, size: int, headers: dict[str, str], status: int = 200, url: str = ""
-    ) -> None:
-        start, end = 0, size - 1
+    def send_file(self, file: Path, size: int, headers: dict[str, str], status: int) -> None:
+        if status != 200:
+            self.send_bytes(file, status, headers, 0, size)
+        elif plan := self.choose(headers, size):
+            status, headers, start, length = plan
+            self.send_bytes(file, status, headers, start, length)
+
+    def choose(
+        self, headers: dict[str, str], size: int, cached: bool = False
+    ) -> tuple[int, dict[str, str], int, int] | None:
+        """Status, headers, start and length to send. Replies itself if there's no body."""
+        etag, wanted = headers.get("etag"), self.headers.get("Range")
+        if cached and etag and self.headers.get("If-None-Match") == etag:
+            names = ("etag", "last-modified", "cache-control", "expires")
+            return self.start(304, {k: v for k, v in headers.items() if k in names})
         headers = headers | {"Accept-Ranges": "bytes"}
-        if status == 200 and (wanted := self.headers.get("Range")):
-            try:
-                start, end = parse_range(wanted, size)
-            except ValueError as e:
-                return self.reply(416, f"{e}\n", {"Content-Range": f"bytes */{size}"})
-            status = 206
-            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-        self.send_bytes(file, status, headers, start, end - start + 1, url)
+        if cached and size:
+            headers["X-Apple-Cached-Ranges"] = f"0-{size - 1}"
+        if (version := self.headers.get("If-Range")) and version not in (
+            etag,
+            headers.get("last-modified"),
+        ):
+            wanted = None  # its copy is out of date
+        if not wanted:
+            return 200, headers | {"Content-Length": str(size)}, 0, size
+        try:
+            start, end = parse_range(wanted, size)
+        except ValueError as e:
+            return self.reply(416, f"{e}\n", {"Content-Range": f"bytes */{size}"})
+        length = end - start + 1
+        headers |= {"Content-Range": f"bytes {start}-{end}/{size}", "Content-Length": str(length)}
+        return 206, headers, start, length
 
     def send_bytes(
         self,
@@ -435,11 +577,3 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:
         if ICLOUD not in getattr(self, "headers", ()):
             log.debug(format, *args)
-
-
-class UpstreamError(Exception):
-    pass
-
-
-class Busy(Exception):
-    pass

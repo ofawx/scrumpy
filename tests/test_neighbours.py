@@ -170,10 +170,10 @@ def test_parents_of_each_other_at_once(server, other, origin, ask):
     for cache in (server, other):
         sources = cache.neighbours.sources
 
-        def together(url, headers, sources=sources):
+        def together(url, headers, wanted, sources=sources):
             if "Via" not in headers:
                 barrier.wait(5)  # both hold the URL before asking
-            yield from sources(url, headers)
+            yield from sources(url, headers, wanted)
 
         cache.neighbours.sources = together
     threads = [threading.Thread(target=get, args=(s.server_port,)) for s in (server, other)]
@@ -213,15 +213,16 @@ def test_truncating_parent_is_avoided(server, origin, ask):
 
 
 def test_evicted_before_it_is_sent(server, origin, ask, monkeypatch):
-    add, evictions = server.cache.add, iter([True, False])
+    ask(origin.source())
+    assert eventually(lambda: server.cache.get(origin.url()))
+    get = server.cache.get
 
-    def add_then_evict(url, *args):
-        entry = add(url, *args)
-        if next(evictions):
+    def get_then_evict(url):
+        if entry := get(url):
             server.cache.flush()
         return entry
 
-    monkeypatch.setattr(server.cache, "add", add_then_evict)
+    monkeypatch.setattr(server.cache, "get", get_then_evict)
     assert ask(origin.source()).body == origin.body
     assert len(origin.requests) == 2
 

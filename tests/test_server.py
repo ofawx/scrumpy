@@ -1,6 +1,7 @@
 import socket
 import time
 from concurrent.futures import ThreadPoolExecutor
+from http.client import IncompleteRead
 from urllib.parse import quote
 
 import pytest
@@ -50,25 +51,16 @@ def test_bad_ranges(header):
         parse_range(header, 100)
 
 
-def test_miss_then_hit(ask, origin):
-    for _ in range(2):
+def test_miss_then_hit(ask, origin, server):
+    for cached in (None, "0-1023"):
         reply = ask(origin.source())
         assert reply.status == 200
         assert reply.body == origin.body
         assert reply.headers["ETag"] == '"v1"'
         assert reply.headers["Accept-Ranges"] == "bytes"
-        assert reply.headers["X-Apple-Cached-Ranges"] == "0-1023"
+        assert reply.headers["X-Apple-Cached-Ranges"] == cached
         assert reply.headers["X-Apple-Cache-Session"]
-    assert len(origin.requests) == 1
-
-
-def test_range_miss_fetches_everything(ask, origin):
-    reply = ask(origin.source(), Range="bytes=100-199")
-    assert reply.status == 206
-    assert reply.body == origin.body[100:200]
-    assert reply.headers["Content-Range"] == "bytes 100-199/1024"
-    assert "Range" not in origin.requests[0].headers
-    assert ask(origin.source()).body == origin.body
+        assert eventually(lambda: server.cache.get(origin.url()))
     assert len(origin.requests) == 1
 
 
@@ -136,8 +128,17 @@ def test_origin_down(ask, origin):
     assert ask(origin.source(), "HEAD").status == 502
 
 
-def test_origin_hangs_up_early(ask, origin, server):
-    origin.length = 5000
+@pytest.mark.parametrize("ranges", [True, False])
+def test_origin_hangs_up_early(ask, origin, server, ranges):
+    origin.length, origin.ranges = 5000, ranges
+    with pytest.raises(IncompleteRead):
+        ask(origin.source())
+    assert not server.cache.get(origin.url())
+    assert eventually(lambda: not server.assets.live)
+
+
+def test_origin_hangs_up_early_without_versions(ask, origin, server):
+    origin.length, origin.reply_headers = 5000, {}
     assert ask(origin.source()).status == 502
     assert not server.cache.files()
     assert not list(server.cache.tmp.iterdir())
@@ -168,18 +169,6 @@ def test_no_origin(ask, target):
 def test_other_methods(ask, origin):
     assert ask(origin.source(), "PUT", b"x" * 100_000).status == 501
     assert ask(origin.source(), "DELETE").status == 405
-
-
-def test_many_ranges_one_download(ask, origin, server):
-    origin.delay = 0.3
-    with ThreadPoolExecutor(8) as pool:
-        starts = range(0, 800, 100)
-        replies = pool.map(lambda n: ask(origin.source(), Range=f"bytes={n}-{n + 99}"), starts)
-        for n, reply in zip(starts, replies, strict=True):
-            assert reply.status == 206
-            assert reply.body == origin.body[n : n + 100]
-    assert len(origin.requests) == 1
-    assert not server.fetching
 
 
 def test_many_devices_at_once(ask):

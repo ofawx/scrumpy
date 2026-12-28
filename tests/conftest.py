@@ -8,7 +8,7 @@ import pytest
 
 from scrumpy.allow import AllowList
 from scrumpy.cache import Cache
-from scrumpy.server import Server
+from scrumpy.server import Server, parse_range
 
 
 class Origin(ThreadingHTTPServer):
@@ -19,7 +19,12 @@ class Origin(ThreadingHTTPServer):
         self.reply_headers = {"Content-Type": "application/octet-stream", "ETag": '"v1"'}
         self.delay = 0
         self.length = None
+        self.ranges = True
+        self.pace = None  # an event to wait for halfway through each reply
         self.requests = []
+
+    def url(self, path="/file.bin"):
+        return f"http://127.0.0.1:{self.server_port}{path}"
 
     def source(self, path="/file.bin"):
         return f"{path}?source=127.0.0.1:{self.server_port}&sourceScheme=http"
@@ -32,13 +37,31 @@ class OriginHandler(BaseHTTPRequestHandler):
         origin = self.server
         origin.requests.append(self)
         time.sleep(origin.delay)
-        self.send_response(origin.status)
+        body, status = origin.body, origin.status
+        wanted = self.headers.get("Range")
+        if wanted and origin.ranges and status == 200:
+            try:
+                start, end = parse_range(wanted, len(body))
+            except ValueError:
+                body, status = b"", 416
+                self.send_response(status)
+                self.send_header("Content-Range", f"bytes */{len(origin.body)}")
+            else:
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(body)}")
+                body = body[start : end + 1]
+        else:
+            self.send_response(status)
         for name, value in origin.reply_headers.items():
             self.send_header(name, value)
-        self.send_header("Content-Length", str(origin.length or len(origin.body)))
+        self.send_header("Content-Length", str(origin.length or len(body)))
         self.end_headers()
         if self.command == "GET":
-            self.wfile.write(origin.body)
+            half = len(body) // 2 if origin.pace else len(body)
+            self.wfile.write(body[:half])
+            if origin.pace:
+                origin.pace.wait(5)
+                self.wfile.write(body[half:])
         self.close_connection = True
 
     do_HEAD = do_GET
