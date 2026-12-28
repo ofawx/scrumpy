@@ -19,7 +19,7 @@ I develop iOS apps on slow Australian internet, and keeping all my test devices 
 ## How it works
 1. scrumpy registers with Apple as a cache for your network
 2. Your devices ask Apple for a nearby cache and find scrumpy, with no setup on the devices
-3. The first device to want a file downloads it through scrumpy, which keeps a copy
+3. The first device to want a file, or part of one, downloads it through scrumpy, which keeps a copy
 4. Every device after that gets it at local network speed
 
 ## Features

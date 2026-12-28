@@ -47,6 +47,11 @@ CREATE TABLE IF NOT EXISTS parts (
     total INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS parts_of ON parts (object);
+CREATE TABLE IF NOT EXISTS partial (
+    url TEXT PRIMARY KEY,
+    total INTEGER NOT NULL,
+    spans TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS traffic (
     hour INTEGER NOT NULL,
     client TEXT NOT NULL,
@@ -63,8 +68,21 @@ SUMS = ", ".join(
 )
 
 
+def relayed(headers) -> dict[str, str]:
+    names = KEEP_HEADERS | {"content-range"}
+    return {k.lower(): v for k, v in headers.items() if k.lower() in names}
+
+
 def cache_key(url: str) -> str:
     return sha256(url.encode()).hexdigest()
+
+
+def add_span(spans: list[tuple[int, int]], start: int, stop: int) -> list[tuple[int, int]]:
+    """Adds start up to, but not including, stop. Joins any it touches."""
+    apart = [s for s in spans if s[1] < start or stop < s[0]]
+    joined = [s for s in spans if s not in apart]
+    start, stop = min([start, *(s[0] for s in joined)]), max([stop, *(s[1] for s in joined)])
+    return sorted([*apart, (start, stop)])
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -119,12 +137,15 @@ class Cache:
 
     def _tidy(self) -> None:
         known = set()
-        for url, size in self.query("SELECT url, size FROM files"):
+        # Files that are still partial have holes, so they're already full size
+        sql = "SELECT url, size, coalesce(total, size) FROM files LEFT JOIN partial USING (url)"
+        for url, size, length in self.query(sql):
             path = self.path(url)
-            if path.is_file() and path.stat().st_size == size:
+            started = size or not length
+            if started and path.is_file() and path.stat().st_size == length:
                 known.add(path)
             else:
-                self._remove(url)
+                self.remove(url)
         for path in set(self.dir.iterdir()) - known:
             path.unlink()
         self._evict()
@@ -146,7 +167,7 @@ class Cache:
 
     def get(self, url: str) -> Entry | None:
         with self.lock:
-            if not self._use(url):
+            if self.query("SELECT 1 FROM partial WHERE url = ?", url) or not self._use(url):
                 return None
             rows = self.query("SELECT * FROM files WHERE url = ?", url)
         return Entry(**{**rows[0], "headers": json.loads(rows[0]["headers"])}) if rows else None
@@ -155,11 +176,57 @@ class Cache:
         self, url: str, status: int, headers: dict[str, str], file: Path, fetched: int = 0
     ) -> Entry | None:
         headers = {k.lower(): v for k, v in headers.items()}
-        control = headers.get("cache-control", "").lower()
-        if status != 200 or any(word in control for word in NO_STORE):
+        if status != 200 or not self.keeps(headers):
             return None
         kept = {k: v for k, v in headers.items() if k in KEEP_HEADERS}
         return self._store(url, kept, file, fetched)
+
+    def keeps(self, headers, size: int = 0) -> bool:
+        control = (headers.get("cache-control") or "").lower()
+        return 0 < self.limit >= size and not any(word in control for word in NO_STORE)
+
+    def begin(self, url: str, headers: dict[str, str], total: int) -> dict[str, str]:
+        """Makes an empty file to download pieces into. Returns the headers it keeps."""
+        kept = {k.lower(): v for k, v in headers.items() if k.lower() in KEEP_HEADERS}
+        now = time.time()
+        with self.lock:
+            self.remove(url)
+            with self.path(url).open("wb") as f:
+                f.truncate(total)
+            self.query(
+                "INSERT INTO files VALUES (?, ?, 0, ?, ?, 0, 0)", url, json.dumps(kept), now, now
+            )
+            self.query("INSERT INTO partial VALUES (?, ?, '[]')", url, total)
+        return kept
+
+    def held(self, url: str) -> tuple[dict[str, str], int, list[tuple[int, int]]] | None:
+        """Headers, full size and the pieces we have."""
+        sql = """SELECT headers, size, total, spans
+            FROM files LEFT JOIN partial USING (url) WHERE url = ?"""
+        with self.lock:
+            rows = self.query(sql, url)
+            if not rows or not self.path(url).is_file():
+                return None
+        headers, size, total, spans = rows[0]
+        if spans is None:
+            return json.loads(headers), size, [(0, size)]
+        return json.loads(headers), total, [(start, stop) for start, stop in json.loads(spans)]
+
+    def record(self, url: str, spans: list[tuple[int, int]], total: int, fetched: int) -> None:
+        size = sum(stop - start for start, stop in spans)
+        with self.lock:
+            self.query(
+                "UPDATE files SET size = ?, saved = saved - ?, last_access = ? WHERE url = ?",
+                size,
+                fetched,
+                time.time(),
+                url,
+            )
+            if size == total:
+                self.query("DELETE FROM partial WHERE url = ?", url)
+            else:
+                self.query("UPDATE partial SET spans = ? WHERE url = ?", json.dumps(spans), url)
+            self._evict(keep=url)
 
     def _store(self, url: str, kept: dict[str, str], file: Path, fetched: int) -> Entry | None:
         size, now = file.stat().st_size, time.time()
@@ -167,6 +234,7 @@ class Cache:
             return None
         with self.lock:
             os.replace(file, self.path(url))
+            self.query("DELETE FROM partial WHERE url = ?", url)
             self.query(
                 "REPLACE INTO files VALUES (?, ?, ?, ?, ?, 0, ?)",
                 url,
@@ -208,7 +276,7 @@ class Cache:
                 return None
             for part in self.parts(name):
                 if start <= part["start"] and part["end"] <= end and part["url"] != url:
-                    self._remove(part["url"])
+                    self.remove(part["url"])
             self.query("REPLACE INTO parts VALUES (?, ?, ?, ?)", url, name, start, total)
         return Part(url, kept, start, end, total)
 
@@ -224,25 +292,26 @@ class Cache:
             parts = {url for (url,) in self.query("SELECT url FROM parts")}
             for (url,) in self.query("SELECT url FROM files"):
                 if personal if url in parts else shared:
-                    self._remove(url)
+                    self.remove(url)
 
     def _use(self, url: str) -> bool:
         if not self.path(url).is_file():
-            self._remove(url)
+            self.remove(url)
             return False
         self.query(
             "UPDATE files SET hits = hits + 1, last_access = ? WHERE url = ?", time.time(), url
         )
         return True
 
-    def _remove(self, url: str) -> None:
+    def remove(self, url: str) -> None:
         self.query("DELETE FROM files WHERE url = ?", url)
         self.query("DELETE FROM parts WHERE url = ?", url)
+        self.query("DELETE FROM partial WHERE url = ?", url)
         self.path(url).unlink(missing_ok=True)
 
-    def make_room(self, size: int) -> None:
+    def make_room(self, size: int, keep: str = "") -> None:
         with self.lock:
-            self._evict(incoming=min(size, self.limit))
+            self._evict(keep, incoming=min(size, self.limit))
 
     def _evict(self, keep: str = "", incoming: int = 0) -> None:
         low = self.reserve and self.reserve + incoming - shutil.disk_usage(self.dir).free
@@ -254,7 +323,7 @@ class Cache:
             if over <= 0:
                 break
             over -= size
-            self._remove(url)
+            self.remove(url)
 
     def count(self, client: str, **counts: int) -> None:
         names = list(counts)
@@ -266,6 +335,9 @@ class Cache:
             client,
             *counts.values(),
         )
+
+    def hit(self, url: str) -> None:
+        self.query("UPDATE files SET hits = hits + 1 WHERE url = ?", url)
 
     def sent(self, url: str, size: int) -> None:
         self.query("UPDATE files SET saved = saved + ? WHERE url = ?", size, url)

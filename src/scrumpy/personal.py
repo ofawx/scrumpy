@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import sqlite3
+import threading
 from contextlib import closing
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
@@ -13,9 +15,12 @@ from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urlsplit
 
+from .assets import UpstreamError, body_span
+from .cache import KEEP_PART_HEADERS, relayed
+
 if TYPE_CHECKING:
     from .cache import Part
-    from .server import Download, Handler
+    from .server import Download, Handler, Server
 
 log = logging.getLogger("scrumpy")
 
@@ -72,14 +77,27 @@ def download(req: Handler, url: str, object_id: str) -> None:
         resp = open_icloud(req, url)
         return req.relay_head(resp) if req.command == "HEAD" else relay(req, req.download(resp))
 
-    with req.server.first_in(f"{name}/{start}-{end}"):
-        part = cache.get_part(name, start, end)
+    key, pieces = f"{name}/{asked and f'{start}-{end}'}", req.server.pieces
+    resp = got = None
+    with req.server.first_in(key):
+        # In this order, as a piece is cached before it's removed from here
+        piece = pieces.get(key)
+        joined = bool(piece and piece.join())
+        part = None if joined else cache.get_part(name, start, end)
         cache.count(client, requests=1, hits=int(bool(part)))
-        if not part:
-            got = req.download(open_icloud(req, url))
-            part = keep(req, name, start, got)
-    if not part:
+        if not joined and not part:
+            resp = open_icloud(req, url)
+            if span := piece_span(resp, start, bool(asked)):
+                piece = pieces[key] = Piece(req.server, key, name, span, resp, client)
+            elif resp.status != 200 or not resp.length:
+                got = req.download(resp)
+                part = keep(req, name, start, got)
+    if got and not part:
         return relay(req, got)
+    if not part:
+        if not piece or (resp and not span):
+            return req.relay(None, resp)
+        return send_piece(req, piece, relayed(resp.headers) if resp else piece.headers)
 
     end = min(end, part.end)
     headers = part.headers | {"Accept-Ranges": "bytes"}
@@ -93,6 +111,112 @@ def download(req: Handler, url: str, object_id: str) -> None:
 
 def open_icloud(req: Handler, url: str):
     return req.open(url, client_headers(req, url), req.server.no_redirects)
+
+
+def piece_span(resp, start: int, ranged: bool) -> tuple[int, int, int] | None:
+    """Start, stop and total size, if this is what was asked for and can be cached."""
+    span = body_span(resp) if resp.status == (206 if ranged else 200) else None
+    if not span or not span[2] or span[0] != start or resp.length != span[1] - span[0]:
+        return None
+    return span
+
+
+class Piece:
+    """A download that several devices can read as it arrives.
+
+    It finishes even if they all leave. It's small, and part of it couldn't be used later.
+    """
+
+    def __init__(self, server: Server, key: str, name: str, span: tuple, resp, client: str):
+        self.server, self.key, self.name, self.client = server, key, name, client
+        self.start, stop, self.total = span
+        self.size, self.status = stop - self.start, resp.status
+        headers = {k.lower(): v for k, v in resp.headers.items()}
+        shared = KEEP_PART_HEADERS | {"content-range"}
+        self.headers = {k: v for k, v in headers.items() if k in shared}
+        self.arrived, self.done, self.url = 0, False, ""
+        self.error: UpstreamError | None = None
+        self.users = 2  # the device and the download
+        self.changed = threading.Condition()
+        self.file = NamedTemporaryFile(dir=server.cache.tmp, delete=False)  # noqa: SIM115
+        threading.Thread(target=self.run, args=(resp,), daemon=True).start()
+
+    def join(self) -> bool:
+        with self.changed:
+            self.users += bool(self.users)
+            return bool(self.users)
+
+    def leave(self) -> None:
+        with self.changed:
+            self.users -= 1
+            if not self.users:
+                self.file.close()
+
+    def wait(self, at: int) -> int:
+        with self.changed:
+            self.changed.wait_for(lambda: self.arrived > at or self.done)
+            if self.arrived <= at:
+                raise self.error or UpstreamError("cut short")
+            return self.arrived
+
+    def finished(self) -> None:
+        with self.changed:
+            self.changed.wait_for(lambda: self.done)
+
+    def run(self, resp) -> None:
+        cache, path = self.server.cache, Path(self.file.name)
+        try:
+            with resp:
+                cache.make_room(self.size)
+                while self.arrived < self.size:
+                    if not (data := resp.read1(min(CHUNK, self.size - self.arrived))):
+                        raise UpstreamError(f"got {self.arrived} of {self.size} bytes")
+                    self.file.write(data)
+                    self.file.flush()
+                    with self.changed:
+                        self.arrived += len(data)
+                        self.changed.notify_all()
+            args = (self.name, self.start, self.total, self.headers, path, self.size)
+            if part := cache.add_part(*args):
+                self.url = part.url
+        except (OSError, HTTPException, ValueError, UpstreamError) as e:
+            log.warning("iCloud download failed: %s", e)
+            self.error = UpstreamError(e)
+        except Exception as e:
+            log.exception("iCloud download failed")
+            self.error = UpstreamError(e)
+        finally:
+            path.unlink(missing_ok=True)
+            if self.server.pieces.get(self.key) is self:
+                del self.server.pieces[self.key]
+            if self.arrived:
+                cache.count(self.client, bytes_fetched=self.arrived)
+            with self.changed:
+                self.done = True
+                self.changed.notify_all()
+            self.leave()
+
+
+def send_piece(req: Handler, piece: Piece, headers: dict[str, str]) -> None:
+    sent = 0
+    try:
+        piece.wait(0)  # an error can still have its own status
+        length = {"Accept-Ranges": "bytes", "Content-Length": str(piece.size)}
+        req.start(piece.status, headers | length)
+        while sent < piece.size:
+            try:
+                ready = piece.wait(sent)
+            except UpstreamError:
+                req.close_connection = True  # so the device can tell
+                break
+            data = os.pread(piece.file.fileno(), min(CHUNK, ready - sent), sent)
+            req.connection.sendall(data)
+            sent += len(data)
+    finally:
+        if sent:
+            piece.finished()  # it has no URL to count against until then
+            req.count_sent(piece.url, sent)
+        piece.leave()
 
 
 def keep(req: Handler, name: str, start: int, got: Download) -> Part | None:

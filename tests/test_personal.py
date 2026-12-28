@@ -6,6 +6,7 @@ import threading
 import time
 from base64 import b64encode
 from hashlib import sha256
+from http.client import IncompleteRead
 from urllib.parse import urlsplit
 
 import pytest
@@ -199,7 +200,8 @@ def test_redirects_arent_followed(fetch, cloud, nothing_kept):
 
 def test_cut_short(fetch, cloud, nothing_kept):
     cloud.length = 2000
-    assert fetch().status == 502
+    with pytest.raises(IncompleteRead):
+        fetch()
     assert fetch(bytes="0-9").status == 502
 
 
@@ -215,6 +217,60 @@ def test_many_requests_one_download(fetch, cloud):
         thread.join()
     assert bodies == [ALPHABET[5:51]] * 5
     assert len(cloud.requests) == 1
+
+
+def paced_get(server, cloud):
+    url = cloud.url()
+    sock = socket.create_connection(("127.0.0.1", server.server_port), timeout=5)
+    head = f"GET {target(url)} HTTP/1.1\r\nX-Apple-Cache-iCloud: {make_token(url)}\r\n\r\n"
+    sock.sendall(head.encode())
+    data = b""
+    while len(data.partition(b"\r\n\r\n")[2]) < 512:
+        data += sock.recv(4096)
+    assert data.partition(b"\r\n\r\n")[2] == ALPHABET[:512]  # the rest isn't out yet
+    return sock
+
+
+def test_sends_while_downloading(fetch, cloud, server):
+    cloud.pace = threading.Event()
+    cloud.reply_headers = {"Content-Disposition": "secret.pdf", "ETag": '"v1"'}
+    replies = []
+    with paced_get(server, cloud) as sock:
+        second = threading.Thread(target=lambda: replies.append(fetch()))
+        second.start()
+        assert eventually(lambda: [p.users for p in server.pieces.values()] == [3])
+        cloud.pace.set()
+        assert sock.recv(4096) == ALPHABET[512:]
+        second.join(5)
+    assert replies[0].body == ALPHABET
+    assert replies[0].headers["ETag"] == '"v1"'
+    assert "Content-Disposition" not in replies[0].headers  # as if it was cached
+    assert len(cloud.requests) == 1
+    assert eventually(lambda: server.cache.files()[0]["saved"] == 1024)
+    assert not list(server.cache.tmp.iterdir())
+
+
+def test_finishes_after_the_device_leaves(fetch, cloud, server):
+    cloud.pace = threading.Event()
+    paced_get(server, cloud).close()
+    cloud.pace.set()
+    assert eventually(lambda: server.cache.files())
+    assert fetch().body == ALPHABET
+    assert len(cloud.requests) == 1
+
+
+@pytest.mark.parametrize("bytes", [None, "0-99"])
+def test_unknown_length(fetch, cloud, monkeypatch, bytes):
+    # Sent without a Content-Length, so it ends when the connection does
+    monkeypatch.setattr(ICloudHandler, "send_header", without_length)
+    for _ in range(2):
+        assert fetch(bytes=bytes).body == (ALPHABET[:100] if bytes else ALPHABET)
+    assert len(cloud.requests) == 1
+
+
+def without_length(handler, name, value):
+    if name != "Content-Length":
+        OriginHandler.send_header(handler, name, value)
 
 
 def test_nothing_personal_is_written_down(fetch, server, caplog):
